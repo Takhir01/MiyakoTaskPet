@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,7 @@ from PySide6.QtWidgets import (
 
 import characters
 import reminders as rem_mod
+import stats
 import storage
 import theme
 from paths import ASSETS_DIR
@@ -148,6 +150,121 @@ class PawProgressBar(QWidget):
         p.drawEllipse(QPoint(int(px), int(cy + 1.5)), 4, 3.2)
         for dx, dy in [(-4.2, -3.2), (-1.4, -4.6), (1.4, -4.6), (4.2, -3.2)]:
             p.drawEllipse(QPoint(int(px + dx), int(cy + dy)), 1.6, 1.8)
+
+
+class MiniFillBar(QWidget):
+    """Compact horizontal fill bar for category breakdown inside summary drawer."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._ratio = 0.0
+        self._accent = QColor("#F2B84B")
+        self._track = QColor(255, 255, 255, 30)
+        self.setFixedHeight(7)
+
+    def set_value(self, ratio: float, accent_hex: str) -> None:
+        self._ratio = max(0.0, min(1.0, ratio))
+        self._accent = QColor(accent_hex)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        p.setPen(Qt.NoPen)
+        p.setBrush(self._track)
+        p.drawRoundedRect(0, 0, w, h, 3, 3)
+        if self._ratio > 0:
+            fw = max(6, int(w * self._ratio))
+            p.setBrush(self._accent)
+            p.drawRoundedRect(0, 0, min(w, fw), h, 3, 3)
+
+
+class YearMiniBarChart(QWidget):
+    """12-month rounded bar chart; clicking a month opens its monthly summary."""
+
+    month_clicked = Signal(int)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._rows: list[dict[str, Any]] = []
+        self._accent = QColor("#F2B84B")
+        self._text = QColor("#F5F1E8")
+        self._muted = QColor("#A9A49A")
+        self._track = QColor(255, 255, 255, 24)
+        self.setFixedHeight(86)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Нажми на столбец месяца, чтобы открыть его итоги")
+
+    def set_data(self, by_month: list[dict[str, Any]], theme_dict: dict[str, Any]) -> None:
+        self._rows = list(by_month)
+        self._accent = QColor(theme_dict["accent"])
+        self._text = QColor(theme_dict["text"])
+        self._muted = QColor(theme_dict["text_muted"])
+        self.update()
+
+    def _bar_slot(self, month_idx: int) -> QRect:
+        # month_idx: 0..11
+        pad_x = 4
+        usable_w = max(12, self.width() - pad_x * 2)
+        slot_w = usable_w / 12.0
+        x = int(pad_x + month_idx * slot_w)
+        return QRect(x, 0, max(1, int(slot_w)), self.height())
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self._rows:
+            x = event.position().x() - 4
+            usable_w = max(12.0, float(self.width() - 8))
+            idx = int(x / (usable_w / 12.0))
+            if 0 <= idx < 12:
+                self.month_clicked.emit(idx + 1)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if not self._rows:
+            return
+        max_val = max((int(r.get("completed", 0)) for r in self._rows), default=0)
+        max_val = max(1, max_val)
+
+        top_y = 18
+        bottom_y = self.height() - 18
+        max_bar_h = max(12, bottom_y - top_y)
+
+        font_cnt = QFont("Segoe UI", 8)
+        font_cnt.setBold(True)
+        font_lbl = QFont("Segoe UI", 8)
+        font_lbl.setBold(True)
+
+        for i, row in enumerate(self._rows[:12]):
+            slot = self._bar_slot(i)
+            bw = max(8, min(18, slot.width() - 6))
+            bx = slot.x() + (slot.width() - bw) // 2
+            val = int(row.get("completed", 0))
+
+            # Subtle background track
+            p.setPen(Qt.NoPen)
+            p.setBrush(self._track)
+            p.drawRoundedRect(bx, top_y, bw, max_bar_h, 3, 3)
+
+            if val > 0:
+                bh = max(6, int(max_bar_h * (val / max_val)))
+                by = bottom_y - bh
+                col = QColor(self._accent)
+                if val == max_val:
+                    col = col.lighter(112)
+                p.setBrush(col)
+                p.drawRoundedRect(bx, by, bw, bh, 3, 3)
+                p.setPen(self._text)
+                p.setFont(font_cnt)
+                p.drawText(QRect(slot.x() - 2, max(0, by - 15), slot.width() + 4, 14), Qt.AlignCenter, str(val))
+
+            p.setPen(self._muted if val == 0 else self._text)
+            p.setFont(font_lbl)
+            p.drawText(QRect(slot.x(), bottom_y + 2, slot.width(), 15), Qt.AlignCenter, str(row.get("letter", "")))
 
 
 class TaskRowWidget(QFrame):
@@ -303,6 +420,7 @@ class TaskWidgetWindow(QWidget):
     check_updates_requested = Signal()
     install_update_requested = Signal(dict)
     character_selected = Signal(str)
+    summary_exported = Signal(str)
     hide_requested = Signal()
     quit_requested = Signal()
 
@@ -311,16 +429,22 @@ class TaskWidgetWindow(QWidget):
         settings: dict[str, Any],
         tasks: list[dict[str, Any]],
         reminders: list[dict[str, Any]] | None = None,
+        history: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(None)
         self.settings = settings
         self.tasks = tasks
+        self.history: dict[str, Any] = history if history is not None else storage.sync_history_from_tasks(self.tasks)
         self.reminders: list[dict[str, Any]] = reminders if reminders is not None else rem_mod.load_reminders()
         self.ghost_mode = False
         self._allow_close = False
         self._pre_drawer_height: int | None = None
         self._pending_update: dict[str, Any] | None = None
         self._new_priority = "medium"
+        now = datetime.now()
+        self._summary_mode = "month"  # "month" | "year"
+        self._summary_year = now.year
+        self._summary_month = now.month
 
         # Resize/drag state
         self._dragging = False
@@ -402,6 +526,10 @@ class TaskWidgetWindow(QWidget):
         self.btn_pin.setChecked(bool(self.settings.get("always_on_top", True)))
         self.btn_pin.clicked.connect(self._toggle_pin)
         hdr.addWidget(self.btn_pin)
+
+        self.btn_summary = self._make_icon_btn("📊", "Месячные и годовые итоги по задачам", checkable=True)
+        self.btn_summary.clicked.connect(self._toggle_summary_drawer)
+        hdr.addWidget(self.btn_summary)
 
         self.btn_reminders = self._make_icon_btn("🔔", "Напоминания Мияко: вода, школа, обед, работа, мотивация", checkable=True)
         self.btn_reminders.clicked.connect(self._toggle_reminders_drawer)
@@ -536,6 +664,11 @@ class TaskWidgetWindow(QWidget):
         self.reminders_drawer = self._build_reminders_drawer()
         self.reminders_drawer.setVisible(False)
         body_layout.addWidget(self.reminders_drawer)
+
+        # Collapsible Monthly / Yearly Summaries Drawer
+        self.summary_drawer = self._build_summary_drawer()
+        self.summary_drawer.setVisible(False)
+        body_layout.addWidget(self.summary_drawer)
 
         card_layout.addWidget(self.body, 1)
 
@@ -743,7 +876,7 @@ class TaskWidgetWindow(QWidget):
         self.btn_check_upd = QPushButton("🔄 Обновления")
         self.btn_check_upd.setObjectName("pillBtn")
         self.btn_check_upd.setCursor(Qt.PointingHandCursor)
-        self.btn_check_upd.clicked.connect(self.check_updates_requested.emit)
+        self.btn_check_upd.clicked.connect(self._on_check_updates_btn_clicked)
         upd_row.addWidget(self.btn_check_upd)
         lay.addLayout(upd_row)
 
@@ -787,6 +920,13 @@ class TaskWidgetWindow(QWidget):
         self.update_banner.show()
         self.lbl_upd_status.setText(f"Есть v{ver}")
 
+    def set_update_busy(self, text: str) -> None:
+        self.btn_do_update.setEnabled(False)
+        self.btn_do_update.setText("…")
+        self.lbl_update_banner.setText(text)
+        self.update_banner.show()
+        self.lbl_upd_status.setText(text)
+
     def set_update_progress(self, pct: int) -> None:
         self.btn_do_update.setEnabled(False)
         self.btn_do_update.setText(f"{pct}%")
@@ -798,6 +938,12 @@ class TaskWidgetWindow(QWidget):
         if text:
             self.btn_do_update.setEnabled(True)
             self.btn_do_update.setText("Обновить")
+
+    def _on_check_updates_btn_clicked(self) -> None:
+        if self._pending_update:
+            self.install_update_requested.emit(dict(self._pending_update))
+        else:
+            self.check_updates_requested.emit()
 
     def _on_install_update_clicked(self) -> None:
         if self._pending_update:
@@ -944,6 +1090,7 @@ class TaskWidgetWindow(QWidget):
             b.setChecked(k == theme_name)
         self._apply_theme_and_opacity()
         self._refresh_task_list()
+        self._refresh_summary()
         storage.save_settings(self.settings)
         self._emit_pet_settings()
 
@@ -1142,6 +1289,349 @@ class TaskWidgetWindow(QWidget):
     def set_snooze_checked(self, checked: bool) -> None:
         self.btn_snooze.setChecked(bool(checked))
 
+    def _build_summary_drawer(self) -> QFrame:
+        drawer = QFrame()
+        drawer.setObjectName("drawer")
+        lay = QVBoxLayout(drawer)
+        lay.setContentsMargins(9, 7, 9, 7)
+        lay.setSpacing(6)
+
+        # Row 1: Mode toggle (Месяц | Год) + Export Markdown button
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(4)
+        self.btn_sum_month = QPushButton("Месяц")
+        self.btn_sum_month.setObjectName("pillBtn")
+        self.btn_sum_month.setCheckable(True)
+        self.btn_sum_month.setChecked(True)
+        self.btn_sum_month.setCursor(Qt.PointingHandCursor)
+        self.btn_sum_month.clicked.connect(lambda: self._set_summary_mode("month"))
+        mode_row.addWidget(self.btn_sum_month)
+
+        self.btn_sum_year = QPushButton("Год")
+        self.btn_sum_year.setObjectName("pillBtn")
+        self.btn_sum_year.setCheckable(True)
+        self.btn_sum_year.setCursor(Qt.PointingHandCursor)
+        self.btn_sum_year.clicked.connect(lambda: self._set_summary_mode("year"))
+        mode_row.addWidget(self.btn_sum_year)
+
+        mode_row.addStretch(1)
+
+        self.btn_sum_export = QPushButton("📄 .md")
+        self.btn_sum_export.setObjectName("pillBtn")
+        self.btn_sum_export.setCursor(Qt.PointingHandCursor)
+        self.btn_sum_export.setToolTip("Сохранить отчёт в Markdown")
+        self.btn_sum_export.clicked.connect(self._export_current_summary)
+        mode_row.addWidget(self.btn_sum_export)
+        lay.addLayout(mode_row)
+
+        # Row 2: Period switcher (◀  Декабрь 2026  ▶)
+        nav_row = QHBoxLayout()
+        nav_row.setSpacing(6)
+        self.btn_sum_prev = QPushButton("◀")
+        self.btn_sum_prev.setObjectName("pillBtn")
+        self.btn_sum_prev.setFixedWidth(30)
+        self.btn_sum_prev.setCursor(Qt.PointingHandCursor)
+        self.btn_sum_prev.clicked.connect(lambda: self._shift_summary_period(-1))
+        nav_row.addWidget(self.btn_sum_prev)
+
+        self.lbl_sum_period = QLabel("")
+        self.lbl_sum_period.setAlignment(Qt.AlignCenter)
+        self.lbl_sum_period.setStyleSheet("font-size: 12.5px; font-weight: 700;")
+        nav_row.addWidget(self.lbl_sum_period, 1)
+
+        self.btn_sum_next = QPushButton("▶")
+        self.btn_sum_next.setObjectName("pillBtn")
+        self.btn_sum_next.setFixedWidth(30)
+        self.btn_sum_next.setCursor(Qt.PointingHandCursor)
+        self.btn_sum_next.clicked.connect(lambda: self._shift_summary_period(1))
+        nav_row.addWidget(self.btn_sum_next)
+        lay.addLayout(nav_row)
+
+        # KPI Tiles Row
+        kpi_row = QHBoxLayout()
+        kpi_row.setSpacing(5)
+        t1, self.lbl_kpi_done_val, self.lbl_kpi_done_sub = self._make_stat_tile("Выполнено")
+        t2, self.lbl_kpi_days_val, self.lbl_kpi_days_sub = self._make_stat_tile("Акт. дней")
+        t3, self.lbl_kpi_focus_val, self.lbl_kpi_focus_sub = self._make_stat_tile("Фокус")
+        kpi_row.addWidget(t1, 1)
+        kpi_row.addWidget(t2, 1)
+        kpi_row.addWidget(t3, 1)
+        lay.addLayout(kpi_row)
+
+        # Miyako verdict banner + best day/month line
+        self.lbl_sum_verdict = QLabel("")
+        self.lbl_sum_verdict.setObjectName("verdictBanner")
+        self.lbl_sum_verdict.setWordWrap(True)
+        lay.addWidget(self.lbl_sum_verdict)
+
+        self.lbl_sum_best = QLabel("")
+        self.lbl_sum_best.setObjectName("mutedLabel")
+        self.lbl_sum_best.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.lbl_sum_best)
+
+        # Yearly 12-month clickable mini bar chart
+        self.year_chart = YearMiniBarChart()
+        self.year_chart.month_clicked.connect(self._on_year_chart_month_clicked)
+        self.year_chart.hide()
+        lay.addWidget(self.year_chart)
+
+        # Category mini bars container
+        self._cat_bars_host = QWidget()
+        self._cat_bars_lay = QVBoxLayout(self._cat_bars_host)
+        self._cat_bars_lay.setContentsMargins(0, 0, 0, 0)
+        self._cat_bars_lay.setSpacing(3)
+        lay.addWidget(self._cat_bars_host)
+
+        # Priority summary line
+        self.lbl_sum_prios = QLabel("")
+        self.lbl_sum_prios.setObjectName("mutedLabel")
+        self.lbl_sum_prios.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.lbl_sum_prios)
+
+        # Scrollable list of completed items for the selected period
+        self._sum_scroll = QScrollArea()
+        self._sum_scroll.setWidgetResizable(True)
+        self._sum_scroll.setFrameShape(QFrame.NoFrame)
+        self._sum_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._sum_scroll.setFixedHeight(116)
+        self._sum_list_host = QWidget()
+        self._sum_list_lay = QVBoxLayout(self._sum_list_host)
+        self._sum_list_lay.setContentsMargins(0, 0, 4, 0)
+        self._sum_list_lay.setSpacing(4)
+        self._sum_scroll.setWidget(self._sum_list_host)
+        lay.addWidget(self._sum_scroll)
+
+        self._refresh_summary()
+        return drawer
+
+    def _make_stat_tile(self, caption: str) -> tuple[QFrame, QLabel, QLabel]:
+        tile = QFrame()
+        tile.setObjectName("statTile")
+        tl = QVBoxLayout(tile)
+        tl.setContentsMargins(6, 5, 6, 5)
+        tl.setSpacing(1)
+        val_lbl = QLabel("0")
+        val_lbl.setObjectName("statValue")
+        val_lbl.setAlignment(Qt.AlignCenter)
+        sub_lbl = QLabel("")
+        sub_lbl.setObjectName("statSub")
+        sub_lbl.setAlignment(Qt.AlignCenter)
+        cap_lbl = QLabel(caption)
+        cap_lbl.setObjectName("statLabel")
+        cap_lbl.setAlignment(Qt.AlignCenter)
+        tl.addWidget(val_lbl)
+        tl.addWidget(sub_lbl)
+        tl.addWidget(cap_lbl)
+        return tile, val_lbl, sub_lbl
+
+    def _set_summary_mode(self, mode: str) -> None:
+        self._summary_mode = "year" if mode == "year" else "month"
+        self.btn_sum_month.setChecked(self._summary_mode == "month")
+        self.btn_sum_year.setChecked(self._summary_mode == "year")
+        self._refresh_summary()
+
+    def _shift_summary_period(self, delta: int) -> None:
+        now = datetime.now()
+        if self._summary_mode == "year":
+            target_y = self._summary_year + delta
+            if target_y <= now.year:
+                self._summary_year = max(2000, target_y)
+        else:
+            m = self._summary_month + delta
+            y = self._summary_year
+            if m < 1:
+                m = 12
+                y -= 1
+            elif m > 12:
+                m = 1
+                y += 1
+            if (y, m) <= (now.year, now.month) and y >= 2000:
+                self._summary_year, self._summary_month = y, m
+        self._refresh_summary()
+
+    def _on_year_chart_month_clicked(self, month: int) -> None:
+        now = datetime.now()
+        if (self._summary_year, month) > (now.year, now.month):
+            return
+        self._summary_month = month
+        self._set_summary_mode("month")
+
+    def _current_summary_data(self) -> dict[str, Any]:
+        if self._summary_mode == "year":
+            return stats.compute_yearly_summary(self.tasks, self.history, self._summary_year)
+        return stats.compute_monthly_summary(self.tasks, self.history, self._summary_year, self._summary_month)
+
+    def _export_current_summary(self) -> None:
+        data = self._current_summary_data()
+        out_path = stats.export_summary_markdown(data, self._summary_mode)
+        self.lbl_sum_best.setText(f"Сохранено: reports/{out_path.name}")
+        self.summary_exported.emit(str(out_path))
+
+    def _refresh_summary(self) -> None:
+        if not hasattr(self, "lbl_sum_period"):
+            return
+        now = datetime.now()
+        td = theme.get_theme(self.settings.get("theme", "cozy_dark"))
+        summary = self._current_summary_data()
+
+        self.lbl_sum_period.setText(summary["period_label"])
+        if self._summary_mode == "year":
+            self.btn_sum_next.setEnabled(self._summary_year < now.year)
+        else:
+            self.btn_sum_next.setEnabled((self._summary_year, self._summary_month) < (now.year, now.month))
+
+        delta = int(summary["delta_vs_prev"])
+        prev_tag = "к пр. г." if self._summary_mode == "year" else "к пр. м."
+        if delta > 0:
+            d_txt = f"+{delta} {prev_tag}"
+        elif delta < 0:
+            d_txt = f"{delta} {prev_tag}"
+        else:
+            d_txt = f"{summary['completion_rate']}% закр."
+        self.lbl_kpi_done_val.setText(str(summary["completed_count"]))
+        self.lbl_kpi_done_sub.setText(d_txt)
+
+        streak = int(summary["best_streak"])
+        self.lbl_kpi_days_val.setText(str(summary["active_days"]))
+        self.lbl_kpi_days_sub.setText(f"🔥 {streak} дн." if streak > 0 else "серия 0 дн.")
+
+        sess_cnt = int(summary["focus_sessions_count"])
+        self.lbl_kpi_focus_val.setText(stats.format_focus_duration(summary["focus_minutes"]))
+        self.lbl_kpi_focus_sub.setText(f"{sess_cnt} сесс.")
+
+        self.lbl_sum_verdict.setText(summary["verdict"])
+
+        if self._summary_mode == "year":
+            bm = summary.get("best_month")
+            if bm:
+                self.lbl_sum_best.setText(f"🏆 Лучший месяц: {bm['name']} ({stats.plural_tasks(bm['completed'])})")
+            else:
+                self.lbl_sum_best.setText("Нажми на столбец месяца для деталей")
+            self.year_chart.set_data(summary["by_month"], td)
+            self.year_chart.show()
+        else:
+            bd = summary.get("best_day")
+            if bd:
+                self.lbl_sum_best.setText(f"🏆 Лучший день: {bd['label']} ({stats.plural_tasks(bd['count'])}) • Активных сейчас: {summary['active_now']}")
+            else:
+                self.lbl_sum_best.setText(f"Активных задач сейчас: {summary['active_now']}")
+            self.year_chart.hide()
+
+        # Rebuild category mini bars (detach immediately so zero overlap/ghosting)
+        while self._cat_bars_lay.count():
+            it = self._cat_bars_lay.takeAt(0)
+            w_old = it.widget()
+            if w_old:
+                w_old.hide()
+                w_old.setParent(None)
+                w_old.deleteLater()
+        by_cat = summary.get("by_category") or {}
+        max_cat = max((int(v) for v in by_cat.values()), default=0)
+        cat_items = [(k, int(v)) for k, v in by_cat.items() if k in storage.CATEGORIES or v > 0]
+        for cat_name, cnt in cat_items:
+            row_w = QWidget()
+            rl = QHBoxLayout(row_w)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(6)
+            nl = QLabel(cat_name)
+            nl.setObjectName("mutedLabel")
+            nl.setFixedWidth(74)
+            rl.addWidget(nl)
+            bar = MiniFillBar()
+            bar.set_value((cnt / max_cat) if max_cat > 0 else 0.0, td["accent"])
+            rl.addWidget(bar, 1)
+            cl = QLabel(str(cnt))
+            cl.setFixedWidth(22)
+            cl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            cl.setStyleSheet("font-size: 10.5px; font-weight: 700;")
+            rl.addWidget(cl)
+            self._cat_bars_lay.addWidget(row_w)
+
+        bp = summary.get("by_priority") or {}
+        self.lbl_sum_prios.setText(
+            f"🔴 Выс: {bp.get('high', 0)}   🟡 Сред: {bp.get('medium', 0)}   🟢 Низк: {bp.get('low', 0)}"
+        )
+
+        # Rebuild completed items scroll list (detach immediately so zero overlap/ghosting)
+        while self._sum_list_lay.count():
+            it = self._sum_list_lay.takeAt(0)
+            w_old = it.widget()
+            if w_old:
+                w_old.hide()
+                w_old.setParent(None)
+                w_old.deleteLater()
+        comp_items = summary.get("completed_items") or []
+        if not comp_items:
+            empty_lbl = QLabel("За этот период пока нет выполненных задач 🐾")
+            empty_lbl.setAlignment(Qt.AlignCenter)
+            empty_lbl.setWordWrap(True)
+            empty_lbl.setStyleSheet(f"color: {td['text_muted']}; font-size: 10.5px; padding: 14px 4px;")
+            self._sum_list_lay.addWidget(empty_lbl)
+        else:
+            for item in comp_items:
+                dt = stats._parse_dt(item.get("completed_at") or item.get("created_at"))
+                ds = f"{dt.day} {stats.MONTH_NAMES_GEN[dt.month]}" if dt else ""
+                row_f = QFrame()
+                row_f.setObjectName("taskCard")
+                rl = QHBoxLayout(row_f)
+                rl.setContentsMargins(7, 4, 7, 4)
+                rl.setSpacing(6)
+                d_lbl = QLabel(ds)
+                d_lbl.setStyleSheet(f"color: {td['accent']}; font-size: 9.5px; font-weight: 700; background: transparent;")
+                d_lbl.setFixedWidth(44)
+                rl.addWidget(d_lbl)
+                t_lbl = QLabel(f"{item.get('title', '')}")
+                t_lbl.setWordWrap(True)
+                t_lbl.setStyleSheet(f"color: {td['text']}; font-size: 10.5px; background: transparent;")
+                rl.addWidget(t_lbl, 1)
+                c_lbl = QLabel(str(item.get("category") or "Работа"))
+                c_lbl.setStyleSheet(f"color: {td['text_muted']}; font-size: 9px; background: transparent;")
+                rl.addWidget(c_lbl)
+                self._sum_list_lay.addWidget(row_f)
+        self._sum_list_lay.addStretch(1)
+
+    def _close_other_drawers(self, keep: str) -> None:
+        if keep != "settings" and self.btn_settings.isChecked():
+            self.btn_settings.setChecked(False)
+            self.settings["show_settings_drawer"] = False
+            self.drawer.setVisible(False)
+        if keep != "reminders" and self.btn_reminders.isChecked():
+            self.btn_reminders.setChecked(False)
+            self.reminders_drawer.setVisible(False)
+        if keep != "summary" and self.btn_summary.isChecked():
+            self.btn_summary.setChecked(False)
+            self.summary_drawer.setVisible(False)
+
+    def _sync_height_for_drawer(self, opening: bool, min_card_h: int, grow_by: int) -> None:
+        any_open = (
+            self.btn_settings.isChecked()
+            or self.btn_reminders.isChecked()
+            or self.btn_summary.isChecked()
+        )
+        if opening:
+            if self.settings.get("collapsed", False):
+                self.btn_collapse.setChecked(False)
+                self._toggle_collapse()
+            if self.card.height() < min_card_h:
+                if self._pre_drawer_height is None:
+                    self._pre_drawer_height = self.card.height()
+                new_ch = min(MAX_CARD_H, max(min_card_h, self.card.height() + grow_by))
+                self.resize(self.width(), new_ch + TOP_PEEK_PAD + BOT_SHADOW_PAD)
+        elif not any_open and self._pre_drawer_height is not None and not self.settings.get("collapsed", False):
+            self.resize(self.width(), self._pre_drawer_height + TOP_PEEK_PAD + BOT_SHADOW_PAD)
+            self._pre_drawer_height = None
+
+    def open_summary_panel(self, mode: str = "month") -> None:
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self.activateWindow()
+        self._summary_mode = "year" if mode == "year" else "month"
+        self.btn_sum_month.setChecked(self._summary_mode == "month")
+        self.btn_sum_year.setChecked(self._summary_mode == "year")
+        self.btn_summary.setChecked(True)
+        self._toggle_summary_drawer()
+
     def open_reminders_panel(self) -> None:
         if not self.isVisible():
             self.show()
@@ -1153,43 +1643,27 @@ class TaskWidgetWindow(QWidget):
     def _toggle_settings_drawer(self) -> None:
         vis = self.btn_settings.isChecked()
         self.settings["show_settings_drawer"] = vis
-        if vis and self.btn_reminders.isChecked():
-            self.btn_reminders.setChecked(False)
-            self.reminders_drawer.setVisible(False)
-        self.drawer.setVisible(vis)
         if vis:
-            if self.settings.get("collapsed", False):
-                self.btn_collapse.setChecked(False)
-                self._toggle_collapse()
-            if self.card.height() < 680:
-                if self._pre_drawer_height is None:
-                    self._pre_drawer_height = self.card.height()
-                new_ch = min(MAX_CARD_H, self.card.height() + 120)
-                self.resize(self.width(), new_ch + TOP_PEEK_PAD + BOT_SHADOW_PAD)
-        elif not self.btn_reminders.isChecked() and self._pre_drawer_height is not None and not self.settings.get("collapsed", False):
-            self.resize(self.width(), self._pre_drawer_height + TOP_PEEK_PAD + BOT_SHADOW_PAD)
-            self._pre_drawer_height = None
+            self._close_other_drawers("settings")
+        self.drawer.setVisible(vis)
+        self._sync_height_for_drawer(vis, min_card_h=680, grow_by=120)
         storage.save_settings(self.settings)
 
     def _toggle_reminders_drawer(self) -> None:
         vis = self.btn_reminders.isChecked()
-        if vis and self.btn_settings.isChecked():
-            self.btn_settings.setChecked(False)
-            self.settings["show_settings_drawer"] = False
-            self.drawer.setVisible(False)
-        self.reminders_drawer.setVisible(vis)
         if vis:
-            if self.settings.get("collapsed", False):
-                self.btn_collapse.setChecked(False)
-                self._toggle_collapse()
-            if self.card.height() < 700:
-                if self._pre_drawer_height is None:
-                    self._pre_drawer_height = self.card.height()
-                new_ch = min(MAX_CARD_H, self.card.height() + 140)
-                self.resize(self.width(), new_ch + TOP_PEEK_PAD + BOT_SHADOW_PAD)
-        elif not self.btn_settings.isChecked() and self._pre_drawer_height is not None and not self.settings.get("collapsed", False):
-            self.resize(self.width(), self._pre_drawer_height + TOP_PEEK_PAD + BOT_SHADOW_PAD)
-            self._pre_drawer_height = None
+            self._close_other_drawers("reminders")
+        self.reminders_drawer.setVisible(vis)
+        self._sync_height_for_drawer(vis, min_card_h=700, grow_by=140)
+        storage.save_settings(self.settings)
+
+    def _toggle_summary_drawer(self) -> None:
+        vis = self.btn_summary.isChecked()
+        if vis:
+            self._close_other_drawers("summary")
+            self._refresh_summary()
+        self.summary_drawer.setVisible(vis)
+        self._sync_height_for_drawer(vis, min_card_h=740, grow_by=180)
         storage.save_settings(self.settings)
 
     def _toggle_collapse(self) -> None:
@@ -1263,6 +1737,7 @@ class TaskWidgetWindow(QWidget):
         storage.save_tasks(self.tasks)
         self.input_task.clear()
         self._refresh_task_list()
+        self._refresh_summary()
         self.task_added.emit(task["title"])
 
     def _find_task(self, task_id: str) -> tuple[int, dict[str, Any] | None]:
@@ -1277,8 +1752,15 @@ class TaskWidgetWindow(QWidget):
             return
         was_done = bool(t.get("done"))
         t["done"] = done
+        if done:
+            t["completed_at"] = datetime.now().isoformat(timespec="seconds")
+            self.history = storage.record_task_completion(t)
+        else:
+            t["completed_at"] = None
+            self.history = storage.remove_task_completion(task_id)
         storage.save_tasks(self.tasks)
         self._refresh_task_list()
+        self._refresh_summary()
         if done and not was_done:
             self.task_completed.emit(t.get("title", ""))
 
@@ -1287,8 +1769,11 @@ class TaskWidgetWindow(QWidget):
         if not t:
             return
         t["title"] = new_title
+        if t.get("done"):
+            self.history = storage.record_task_completion(t)
         storage.save_tasks(self.tasks)
         self._refresh_task_list()
+        self._refresh_summary()
 
     def _delete_task(self, task_id: str) -> None:
         idx, _ = self._find_task(task_id)
@@ -1296,6 +1781,7 @@ class TaskWidgetWindow(QWidget):
             self.tasks.pop(idx)
             storage.save_tasks(self.tasks)
             self._refresh_task_list()
+            self._refresh_summary()
 
     def _cycle_task_priority(self, task_id: str) -> None:
         _, t = self._find_task(task_id)
@@ -1303,8 +1789,11 @@ class TaskWidgetWindow(QWidget):
             return
         cur = t.get("priority", "medium")
         t["priority"] = PRIORITY_ORDER[(PRIORITY_ORDER.index(cur) + 1) % len(PRIORITY_ORDER)]
+        if t.get("done"):
+            self.history = storage.record_task_completion(t)
         storage.save_tasks(self.tasks)
         self._refresh_task_list()
+        self._refresh_summary()
 
     def _move_task(self, task_id: str, delta: int) -> None:
         idx, _ = self._find_task(task_id)
@@ -1332,6 +1821,7 @@ class TaskWidgetWindow(QWidget):
         self.tasks = [t for t in self.tasks if not t.get("done")]
         storage.save_tasks(self.tasks)
         self._refresh_task_list()
+        self._refresh_summary()
 
     def _filtered_tasks(self) -> list[dict[str, Any]]:
         flt = self.settings.get("active_filter", "all")
@@ -1419,6 +1909,8 @@ class TaskWidgetWindow(QWidget):
             self._focus_timer.stop()
             self.btn_timer_toggle.setText("▶")
             self._update_focus_label()
+            self.history = storage.record_focus_session(max(1, self._focus_total_sec // 60))
+            self._refresh_summary()
             self.focus_completed.emit()
             return
         self._update_focus_label()

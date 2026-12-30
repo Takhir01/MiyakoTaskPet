@@ -118,6 +118,7 @@ class MiyakoPetWindow(QWidget):
     motivation_requested = Signal()
     snooze_toggled = Signal(bool)
     character_changed = Signal(str)
+    open_summary_requested = Signal(str)
     quit_requested = Signal()
 
     def __init__(self, settings: dict[str, Any]) -> None:
@@ -910,6 +911,12 @@ class MiyakoPetWindow(QWidget):
 
         act_rem = menu.addAction("🔔 Настроить напоминания…")
         act_rem.triggered.connect(self.open_reminders_requested.emit)
+
+        act_sum_m = menu.addAction("📊 Итоги месяца…")
+        act_sum_m.triggered.connect(lambda: self.open_summary_requested.emit("month"))
+
+        act_sum_y = menu.addAction("🏆 Итоги года…")
+        act_sum_y.triggered.connect(lambda: self.open_summary_requested.emit("year"))
 
         act_snooze = menu.addAction("🔕 Пауза напоминаний (1 ч)")
         act_snooze.setCheckable(True)

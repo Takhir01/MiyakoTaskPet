@@ -134,6 +134,42 @@ QFrame#updateBanner {{
     border-radius: 10px;
 }}
 
+QFrame#statTile {{
+    background-color: {bg_row};
+    border: 1px solid {t["subtle_border"]};
+    border-radius: 10px;
+}}
+
+QLabel#statValue {{
+    font-size: 16px;
+    font-weight: 800;
+    color: {t["accent"]};
+    background: transparent;
+}}
+
+QLabel#statSub {{
+    font-size: 9.5px;
+    font-weight: 600;
+    color: {t["text"]};
+    background: transparent;
+}}
+
+QLabel#statLabel {{
+    font-size: 9.5px;
+    color: {t["text_muted"]};
+    background: transparent;
+}}
+
+QLabel#verdictBanner {{
+    background-color: {t["accent_dim"]};
+    border: 1px solid {_rgba(t["border_rgb"], 0.45)};
+    border-radius: 9px;
+    padding: 5px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: {t["text"]};
+}}
+
 QFrame#taskCard {{
     background-color: {bg_row};
     border: 1px solid {t["subtle_border"]};

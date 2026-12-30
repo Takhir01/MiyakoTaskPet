@@ -6,17 +6,19 @@ from __future__ import annotations
 import argparse
 import ctypes
 import sys
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon
+from PySide6.QtCore import QAbstractNativeEventFilter, QTimer
+from PySide6.QtGui import QAction, QGuiApplication, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import reminders as rem_mod
+import stats
 import storage
 import updater
-from paths import ASSETS_DIR, DATA_DIR, IS_FROZEN
+from paths import ASSETS_DIR, DATA_DIR, IS_FROZEN, RESOURCE_DIR
 from pet_engine import MiyakoPetWindow
 from task_widget import TaskWidgetWindow
 from version import APP_VERSION
@@ -111,20 +113,31 @@ class MiyakoAppController:
 
         self.pet.toggle_widget_requested.connect(self._toggle_widget_visibility)
         self.pet.open_reminders_requested.connect(self.widget.open_reminders_panel)
+        self.pet.open_summary_requested.connect(self.widget.open_summary_panel)
         self.pet.motivation_requested.connect(self._trigger_motivation)
         self.pet.snooze_toggled.connect(self._on_snooze_toggled)
         self.pet.character_changed.connect(self.widget.sync_character_selection)
         self.pet.quit_requested.connect(self.quit)
+        self.widget.summary_exported.connect(
+            lambda _p: self.pet.say("Итоги сохранены в файл! 📊", duration=3.2, force=True)
+        )
 
         self._upd_checker: updater.UpdateCheckerThread | None = None
         self._upd_downloader: updater.UpdateDownloaderThread | None = None
+        self._git_updater: updater.GitSelfUpdaterThread | None = None
         self._manual_update_check = False
+
+        self._upd_timer = QTimer(self.app)
+        self._upd_timer.setInterval(4 * 3600 * 1000)
+        self._upd_timer.timeout.connect(lambda: self._check_updates(manual=False))
 
         self.scheduler.reminder_triggered.connect(self._on_reminder_fired)
         if not demo_screenshot:
             self.scheduler.start()
             if self.settings.get("auto_check_updates", True):
                 QTimer.singleShot(5000, lambda: self._check_updates(manual=False))
+                self._upd_timer.start()
+            QTimer.singleShot(9000, self._check_prev_month_summary_notice)
 
         # System Tray
         self.tray = QSystemTrayIcon(icon, app)
@@ -194,6 +207,14 @@ class MiyakoAppController:
         act_rem = QAction("🔔 Напоминания…", menu)
         act_rem.triggered.connect(self.widget.open_reminders_panel)
         menu.addAction(act_rem)
+
+        act_sum_m = QAction("📊 Итоги месяца…", menu)
+        act_sum_m.triggered.connect(lambda: self.widget.open_summary_panel("month"))
+        menu.addAction(act_sum_m)
+
+        act_sum_y = QAction("🏆 Итоги года…", menu)
+        act_sum_y.triggered.connect(lambda: self.widget.open_summary_panel("year"))
+        menu.addAction(act_sum_y)
 
         act_motiv = QAction("✨ Сказать мотивацию", menu)
         act_motiv.triggered.connect(self._trigger_motivation)
@@ -329,24 +350,59 @@ class MiyakoAppController:
             if self.tray.isVisible():
                 self.tray.showMessage("Мияко • Обновления", f"Не удалось проверить: {err}", QSystemTrayIcon.Warning, 3500)
 
-    def _install_update(self, info: dict) -> None:
-        if not IS_FROZEN:
-            url = str(info.get("html_url") or "")
-            if url:
-                QDesktopServices.openUrl(QUrl(url))
-            self.widget.set_update_status("Открыта страница релиза")
+    def _check_prev_month_summary_notice(self) -> None:
+        now = datetime.now()
+        cur_ym = now.strftime("%Y-%m")
+        if self.settings.get("last_summary_notified_month") == cur_ym:
             return
+        prev_y, prev_m = (now.year - 1, 12) if now.month == 1 else (now.year, now.month - 1)
+        prev_sum = stats.compute_monthly_summary(self.tasks, self.widget.history, prev_y, prev_m)
+        if prev_sum["completed_count"] >= 1:
+            self.settings["last_summary_notified_month"] = cur_ym
+            storage.save_settings(self.settings)
+            self.pet.say("📊 Итоги прошлого месяца готовы! Нажми 📊", duration=5.0, force=True)
+
+    def _install_update(self, info: dict) -> None:
+        try:
+            storage.backup_user_data("pre_update")
+        except Exception:
+            pass
+        if IS_FROZEN:
+            self._start_installer_download(info)
+            return
+        if (RESOURCE_DIR / ".git").exists():
+            if self._git_updater and self._git_updater.isRunning():
+                return
+            self.widget.set_update_busy("Обновление из GitHub…")
+            self._git_updater = updater.GitSelfUpdaterThread(repo_dir=RESOURCE_DIR, parent=self.app)
+            self._git_updater.status_changed.connect(self.widget.set_update_busy)
+            self._git_updater.update_finished.connect(self._on_git_update_finished)
+            self._git_updater.update_failed.connect(self._on_update_download_failed)
+            self._git_updater.start()
+            return
+        self._start_installer_download(info)
+
+    def _start_installer_download(self, info: dict) -> None:
         if self._upd_downloader and self._upd_downloader.isRunning():
             return
         self.widget.set_update_progress(0)
         self._upd_downloader = updater.UpdateDownloaderThread(info, parent=self.app)
+        self._upd_downloader.status_changed.connect(self.widget.set_update_busy)
         self._upd_downloader.progress.connect(self.widget.set_update_progress)
         self._upd_downloader.download_finished.connect(self._on_update_downloaded)
         self._upd_downloader.download_failed.connect(self._on_update_download_failed)
         self._upd_downloader.start()
 
+    def _on_git_update_finished(self) -> None:
+        try:
+            updater.relaunch_current_python_app()
+            self.quit()
+        except Exception as exc:
+            self.widget.set_update_status(f"Ошибка перезапуска: {exc}")
+
     def _on_update_downloaded(self, installer_path: str) -> None:
         try:
+            self.widget.set_update_busy("Установка обновления…")
             updater.launch_silent_upgrade(installer_path)
             self.quit()
         except Exception as exc:
@@ -359,6 +415,10 @@ class MiyakoAppController:
 
     def quit(self) -> None:
         unregister_global_hotkey()
+        try:
+            self._upd_timer.stop()
+        except Exception:
+            pass
         try:
             self.scheduler.stop()
         except Exception:

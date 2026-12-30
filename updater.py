@@ -15,6 +15,7 @@ from typing import Any
 
 from PySide6.QtCore import QThread, Signal
 
+from paths import RESOURCE_DIR
 from version import (
     APP_VERSION,
     CHECKSUMS_ASSET_NAME,
@@ -102,14 +103,71 @@ def launch_silent_upgrade(installer_path: str) -> None:
     cmd = [
         installer_path,
         "/SILENT",
+        "/SUPPRESSMSGBOXES",
         "/CLOSEAPPLICATIONS",
-        "/RESTARTAPPLICATIONS",
         "/NORESTART",
+        "/SP-",
     ]
     flags = 0
     if sys.platform == "win32":
         flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+
+
+def relaunch_current_python_app() -> None:
+    script = str(RESOURCE_DIR / "main.py")
+    cmd = [sys.executable, script]
+    flags = 0
+    if sys.platform == "win32":
+        flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen(cmd, cwd=str(RESOURCE_DIR), creationflags=flags, close_fds=True)
+
+
+class GitSelfUpdaterThread(QThread):
+    status_changed = Signal(str)
+    update_finished = Signal()
+    update_failed = Signal(str)
+
+    def __init__(self, repo_dir: Path | None = None, branch: str = "main", parent=None) -> None:
+        super().__init__(parent)
+        self._repo_dir = Path(repo_dir) if repo_dir is not None else RESOURCE_DIR
+        self._branch = branch
+
+    def run(self) -> None:
+        creationflags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
+        try:
+            self.status_changed.emit("Проверка GitHub…")
+            res_fetch = subprocess.run(
+                ["git", "fetch", "--tags"],
+                cwd=str(self._repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                creationflags=creationflags,
+            )
+            if res_fetch.returncode != 0:
+                err = (res_fetch.stderr or res_fetch.stdout or "git fetch error").strip()
+                self.update_failed.emit(err[:160])
+                return
+
+            self.status_changed.emit("Обновление файлов…")
+            res_pull = subprocess.run(
+                ["git", "pull", "--ff-only", "origin", self._branch],
+                cwd=str(self._repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=90,
+                creationflags=creationflags,
+            )
+            if res_pull.returncode != 0:
+                err = (res_pull.stderr or res_pull.stdout or "git pull error").strip()
+                self.update_failed.emit(err[:160])
+                return
+
+            self.status_changed.emit("Перезапуск…")
+            self.update_finished.emit()
+        except Exception as exc:
+            self.update_failed.emit(str(exc)[:160])
 
 
 class UpdateCheckerThread(QThread):
@@ -142,6 +200,7 @@ class UpdateCheckerThread(QThread):
 
 
 class UpdateDownloaderThread(QThread):
+    status_changed = Signal(str)
     progress = Signal(int)
     download_finished = Signal(str)
     download_failed = Signal(str)
@@ -159,6 +218,7 @@ class UpdateDownloaderThread(QThread):
 
         target = Path(tempfile.gettempdir()) / f"MiyakoTaskPet_Setup_{ver}.exe"
         try:
+            self.status_changed.emit("Загрузка…")
             req = _request(dl_url, timeout=30.0)
             req.headers["Accept"] = "application/octet-stream"
             with urllib.request.urlopen(req, timeout=30.0) as resp:
@@ -176,6 +236,7 @@ class UpdateDownloaderThread(QThread):
 
             checksum_url = str(self._info.get("checksum_url") or "")
             if checksum_url:
+                self.status_changed.emit("Проверка SHA-256…")
                 try:
                     c_req = _request(checksum_url, timeout=15.0)
                     with urllib.request.urlopen(c_req, timeout=15.0) as c_resp:
@@ -190,6 +251,7 @@ class UpdateDownloaderThread(QThread):
                     return
 
             self.progress.emit(100)
+            self.status_changed.emit("Установка обновления…")
             self.download_finished.emit(str(target))
         except Exception as exc:
             try:

@@ -1,0 +1,20 @@
+# User personal data
+data/
+
+# Raw / intermediate media & QA artifacts
+assets/raw/
+assets/video_loops/
+assets/qa/
+
+# Build & installer outputs
+dist/
+build/
+dist_installer/
+
+# Python cache & logs
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.tmp
+.venv/

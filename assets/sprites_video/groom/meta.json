@@ -1,0 +1,13 @@
+{
+  "anim": "groom",
+  "fps": 10,
+  "frame_count": 29,
+  "canvas": 320,
+  "baseline_y": 300,
+  "head_top_ratio": 0.3937,
+  "med_sqrt_area": 115.4,
+  "source": "omni-1.2-flash-720p-loop",
+  "align_mode": "union_ground",
+  "seam_mse": 4.4,
+  "scale": 0.4517
+}

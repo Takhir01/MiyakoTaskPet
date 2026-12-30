@@ -1,0 +1,13 @@
+{
+  "anim": "celebrate",
+  "fps": 12,
+  "frame_count": 35,
+  "canvas": 320,
+  "baseline_y": 300,
+  "head_top_ratio": 0.3219,
+  "med_sqrt_area": 112.6,
+  "source": "omni-1.2-flash-720p-loop",
+  "align_mode": "union_ground",
+  "seam_mse": 427.73,
+  "scale": 0.4439
+}

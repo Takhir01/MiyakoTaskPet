@@ -11,8 +11,6 @@ datas = [
 ]
 if (ROOT_DIR / "assets" / "characters").exists():
     datas.append((str(ROOT_DIR / "assets" / "characters"), "assets/characters"))
-if (ROOT_DIR / "assets" / "skins").exists():
-    datas.append((str(ROOT_DIR / "assets" / "skins"), "assets/skins"))
 
 excludes = [
     "PySide6.QtWebEngineCore",

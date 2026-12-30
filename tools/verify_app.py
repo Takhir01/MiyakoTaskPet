@@ -381,7 +381,7 @@ def check_summary_visual_qa() -> list[str]:
     return errors
 
 
-def check_newyear_skin() -> list[str]:
+def check_newyear_skin() -> tuple[dict[str, dict], list[str]]:
     from PySide6.QtGui import QColor, QImage
     from task_widget import TaskWidgetWindow
 
@@ -389,27 +389,25 @@ def check_newyear_skin() -> list[str]:
     chars = characters.list_characters()
     ny = next((c for c in chars if c["id"] == "miyako_newyear"), None)
     if not ny:
-        return ["miyako_newyear skin not registered in characters.list_characters()"]
-    for key in ("overlay_image", "overlay_anchors", "badge", "badge_256"):
+        return {}, ["miyako_newyear character not registered in characters.list_characters()"]
+    if ny.get("overlay_image") is not None or ny.get("overlay_anchors") is not None:
+        errors.append("miyako_newyear must be pure native AI sprites (overlay_image/anchors must be None)")
+    for key in ("sprites_video", "sprites_sheet", "badge", "badge_256"):
         p = ny.get(key)
         if not p or not Path(p).exists():
             errors.append(f"miyako_newyear missing {key}: {p}")
     if errors:
-        return errors
+        return {}, errors
 
-    anc_data = json.loads(Path(ny["overlay_anchors"]).read_text(encoding="utf-8"))
-    for pack, folder_name in (("video", "sprites_video"), ("sheet", "sprites")):
-        pmap = anc_data.get(pack) or {}
-        for anim in ANIM_DEFS:
-            fcount = len(sorted((ROOT / "assets" / folder_name / anim).glob("frame_*.png")))
-            alist = pmap.get(anim) or []
-            if len(alist) != fcount:
-                errors.append(f"new_year anchor count mismatch {pack}/{anim}: anchors={len(alist)} frames={fcount}")
+    ny_sheet_stats, ny_sh_errs = _check_pack(Path(ny["sprites_sheet"]), "ny_sheet", min_frames=8, exact_frames=8)
+    ny_vid_stats, ny_vid_errs = _check_pack(Path(ny["sprites_video"]), "ny_video", min_frames=16)
+    errors.extend(ny_sh_errs)
+    errors.extend(ny_vid_errs)
 
     qa_dir = ROOT / "assets" / "qa"
     qa_dir.mkdir(parents=True, exist_ok=True)
 
-    # Render pet with New Year skin + dark Russian reminder bubble to check antler clearance
+    # Render pet with native New Year sprites + dark Russian reminder bubble to check antler clearance
     st = dict(storage.DEFAULT_SETTINGS)
     st["pet_character"] = "miyako_newyear"
     st["pet_scale"] = 1.0
@@ -443,7 +441,7 @@ def check_newyear_skin() -> list[str]:
         errors.append("Failed to save newyear_widget_qa.png")
     w._allow_close = True
     w.close()
-    return errors
+    return ny_vid_stats, errors
 
 
 def main() -> int:
@@ -458,7 +456,7 @@ def main() -> int:
     upd_errs = check_updater_and_characters()
     stat_errs = check_persistence_and_stats()
     qa_errs = check_summary_visual_qa()
-    ny_errs = check_newyear_skin()
+    ny_vid_stats, ny_errs = check_newyear_skin()
 
     def _ratio(st: dict[str, dict]) -> float:
         if not st:
@@ -474,6 +472,8 @@ def main() -> int:
         "sheet_size_ratio": _ratio(sheet_stats),
         "video_size_ratio": _ratio(vid_stats),
         "video_total_frames": sum(v["frames"] for v in vid_stats.values()),
+        "newyear_video_size_ratio": _ratio(ny_vid_stats),
+        "newyear_video_total_frames": sum(v["frames"] for v in ny_vid_stats.values()),
         "reminders_default_count": len(rem_mod.DEFAULT_REMINDERS),
         "character_count": len(characters.list_characters()),
         "classic_sprite_errors": sp_errs,

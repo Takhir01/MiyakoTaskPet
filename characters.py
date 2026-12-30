@@ -37,39 +37,36 @@ def _builtin_miyako() -> dict[str, Any]:
 
 
 def _builtin_miyako_newyear() -> dict[str, Any] | None:
-    skin_dir = ASSETS_DIR / "skins" / "new_year"
-    hat_path = skin_dir / "hat_antlers.png"
-    anchors_path = skin_dir / "head_anchors.json"
-    if not hat_path.exists() or not anchors_path.exists():
+    char_dir = CHARACTERS_DIR / "miyako_newyear"
+    vid_dir = char_dir / "sprites_video"
+    sh_dir = char_dir / "sprites"
+    if not vid_dir.exists():
         return None
-    skin_meta: dict[str, Any] = {}
-    meta_path = skin_dir / "skin.json"
+    meta: dict[str, Any] = {}
+    meta_path = char_dir / "character.json"
     if meta_path.exists():
         try:
-            skin_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             pass
-    badge = skin_dir / "badge.png"
-    badge_256 = skin_dir / "badge_256.png"
+    badge = char_dir / "badge.png"
+    badge_256 = char_dir / "badge_256.png"
     return {
         "id": "miyako_newyear",
-        "name": str(skin_meta.get("name") or "Мияко • Новый год"),
-        "emoji": str(skin_meta.get("emoji") or "🎅"),
-        "sprites_video": ASSETS_DIR / "sprites_video",
-        "sprites_sheet": ASSETS_DIR / "sprites",
+        "name": str(meta.get("name") or "Мияко • Новый год"),
+        "emoji": str(meta.get("emoji") or "🎅"),
+        "sprites_video": vid_dir,
+        "sprites_sheet": sh_dir,
         "badge": badge if badge.exists() else ASSETS_DIR / "ui" / "miyako_badge.png",
         "badge_256": badge_256 if badge_256.exists() else ASSETS_DIR / "ui" / "miyako_badge_256.png",
-        "base_sprite_px": 200,
-        "baseline_ratio": 300.0 / 320.0,
-        "overlay_image": hat_path,
-        "overlay_anchors": anchors_path,
-        "overlay_anchor_xy": (
-            float(skin_meta.get("anchor_x", 0.50)),
-            float(skin_meta.get("anchor_y", 0.82)),
-        ),
-        "festive_snow": bool(skin_meta.get("snow_particles", True)),
-        "bubble_lift_ratio": float(skin_meta.get("bubble_lift_ratio", 0.24)),
-        "greeting": "С Новым годом! Шапка и рожки готовы 🎅🦌✨",
+        "base_sprite_px": int(meta.get("base_sprite_px", 200)),
+        "baseline_ratio": float(meta.get("baseline_ratio", 300.0 / 320.0)),
+        "overlay_image": None,
+        "overlay_anchors": None,
+        "overlay_anchor_xy": (0.50, 0.82),
+        "festive_snow": bool(meta.get("festive_snow", True)),
+        "bubble_lift_ratio": 0.0,
+        "greeting": str(meta.get("greeting") or "С Новым годом! Шапка и рожки готовы 🎅🦌✨"),
     }
 
 

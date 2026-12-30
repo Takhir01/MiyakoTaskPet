@@ -1,0 +1,13 @@
+{
+  "anim": "run",
+  "fps": 12,
+  "frame_count": 35,
+  "canvas": 320,
+  "baseline_y": 300,
+  "head_top_ratio": 0.4313,
+  "med_sqrt_area": 121.1,
+  "source": "omni-1.2-flash-720p-v2v-newyear",
+  "align_mode": "track_ground",
+  "seam_mse": 684.52,
+  "scale": 0.4329
+}

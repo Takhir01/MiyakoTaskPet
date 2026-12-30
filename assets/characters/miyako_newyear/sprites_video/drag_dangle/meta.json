@@ -1,0 +1,13 @@
+{
+  "anim": "drag_dangle",
+  "fps": 10,
+  "frame_count": 29,
+  "canvas": 320,
+  "baseline_y": 300,
+  "head_top_ratio": 0.0688,
+  "med_sqrt_area": 113.9,
+  "source": "omni-1.2-flash-720p-v2v-newyear",
+  "align_mode": "union_top",
+  "seam_mse": 63.28,
+  "scale": 0.5314
+}

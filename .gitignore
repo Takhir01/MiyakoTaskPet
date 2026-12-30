@@ -4,6 +4,7 @@ data/
 # Raw / intermediate media & QA artifacts
 assets/raw/
 assets/video_loops/
+assets/video_loops_newyear/
 assets/qa/
 
 # Build & installer outputs

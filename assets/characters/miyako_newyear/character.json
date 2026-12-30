@@ -1,0 +1,9 @@
+{
+  "id": "miyako_newyear",
+  "name": "Мияко • Новый год",
+  "emoji": "🎅",
+  "base_sprite_px": 200,
+  "baseline_ratio": 0.9375,
+  "festive_snow": true,
+  "greeting": "С Новым годом! Шапка и рожки готовы 🎅🦌✨"
+}

@@ -11,6 +11,8 @@ datas = [
 ]
 if (ROOT_DIR / "assets" / "characters").exists():
     datas.append((str(ROOT_DIR / "assets" / "characters"), "assets/characters"))
+if (ROOT_DIR / "assets" / "skins").exists():
+    datas.append((str(ROOT_DIR / "assets" / "skins"), "assets/skins"))
 
 excludes = [
     "PySide6.QtWebEngineCore",
@@ -63,7 +65,7 @@ a = Analysis(
     pathex=[str(ROOT_DIR)],
     binaries=[],
     datas=datas,
-    hiddenimports=["paths", "version", "characters", "updater", "storage", "theme", "reminders", "task_widget", "pet_engine"],
+    hiddenimports=["paths", "version", "characters", "updater", "storage", "stats", "theme", "reminders", "task_widget", "pet_engine"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

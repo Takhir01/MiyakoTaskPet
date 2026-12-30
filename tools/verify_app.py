@@ -381,6 +381,71 @@ def check_summary_visual_qa() -> list[str]:
     return errors
 
 
+def check_newyear_skin() -> list[str]:
+    from PySide6.QtGui import QColor, QImage
+    from task_widget import TaskWidgetWindow
+
+    errors = []
+    chars = characters.list_characters()
+    ny = next((c for c in chars if c["id"] == "miyako_newyear"), None)
+    if not ny:
+        return ["miyako_newyear skin not registered in characters.list_characters()"]
+    for key in ("overlay_image", "overlay_anchors", "badge", "badge_256"):
+        p = ny.get(key)
+        if not p or not Path(p).exists():
+            errors.append(f"miyako_newyear missing {key}: {p}")
+    if errors:
+        return errors
+
+    anc_data = json.loads(Path(ny["overlay_anchors"]).read_text(encoding="utf-8"))
+    for pack, folder_name in (("video", "sprites_video"), ("sheet", "sprites")):
+        pmap = anc_data.get(pack) or {}
+        for anim in ANIM_DEFS:
+            fcount = len(sorted((ROOT / "assets" / folder_name / anim).glob("frame_*.png")))
+            alist = pmap.get(anim) or []
+            if len(alist) != fcount:
+                errors.append(f"new_year anchor count mismatch {pack}/{anim}: anchors={len(alist)} frames={fcount}")
+
+    qa_dir = ROOT / "assets" / "qa"
+    qa_dir.mkdir(parents=True, exist_ok=True)
+
+    # Render pet with New Year skin + dark Russian reminder bubble to check antler clearance
+    st = dict(storage.DEFAULT_SETTINGS)
+    st["pet_character"] = "miyako_newyear"
+    st["pet_scale"] = 1.0
+    st["pet_speech_bubbles"] = True
+    pet = MiyakoPetWindow(st)
+    pet.force_pose("sit_look", frame_idx=0, bubble_text="С Новым годом! Не забудь попить водички 🎅💧")
+    pet._spawn_particles("snow", 5)
+    img_p = QImage(pet.width(), pet.height(), QImage.Format_ARGB32)
+    img_p.fill(QColor("#1A1D26"))
+    pet.render(img_p)
+    pet._timer.stop()
+    if not img_p.save(str(qa_dir / "newyear_bubble_qa.png")):
+        errors.append("Failed to save newyear_bubble_qa.png")
+    pet.close()
+
+    # Render widget with New Year peeking badge + settings drawer open showing skin toggle
+    st_w = dict(storage.DEFAULT_SETTINGS)
+    st_w["pet_character"] = "miyako_newyear"
+    st_w["show_settings_drawer"] = True
+    st_w["collapsed"] = False
+    sample_tasks = [
+        {"id": "n1", "title": "Включить новогоднюю Мияко 🎅", "priority": "high", "category": "Личное", "note": "", "done": False, "created_at": "2026-12-30T10:00:00", "completed_at": None},
+    ]
+    w = TaskWidgetWindow(st_w, sample_tasks, reminders=list(rem_mod.DEFAULT_REMINDERS), history={"completed_tasks": [], "focus_sessions": []})
+    w.resize(412, 760)
+    w.layout().activate()
+    img_w = QImage(w.width(), w.height(), QImage.Format_ARGB32)
+    img_w.fill(QColor("#111319"))
+    w.render(img_w)
+    if not img_w.save(str(qa_dir / "newyear_widget_qa.png")):
+        errors.append("Failed to save newyear_widget_qa.png")
+    w._allow_close = True
+    w.close()
+    return errors
+
+
 def main() -> int:
     from PySide6.QtWidgets import QApplication
 
@@ -393,6 +458,7 @@ def main() -> int:
     upd_errs = check_updater_and_characters()
     stat_errs = check_persistence_and_stats()
     qa_errs = check_summary_visual_qa()
+    ny_errs = check_newyear_skin()
 
     def _ratio(st: dict[str, dict]) -> float:
         if not st:
@@ -400,7 +466,7 @@ def main() -> int:
         vals = [v["med_sqrtA"] for v in st.values()]
         return round(max(vals) / max(1.0, min(vals)), 3)
 
-    all_errs = sp_errs + vid_errs + rem_errs + bub_errs + st_errs + upd_errs + stat_errs + qa_errs
+    all_errs = sp_errs + vid_errs + rem_errs + bub_errs + st_errs + upd_errs + stat_errs + qa_errs + ny_errs
     report = {
         "version": version.APP_VERSION,
         "repo": version.GITHUB_REPO,
@@ -418,6 +484,7 @@ def main() -> int:
         "updater_char_errors": upd_errs,
         "persistence_stats_errors": stat_errs,
         "summary_qa_errors": qa_errs,
+        "newyear_skin_errors": ny_errs,
         "ok": len(all_errs) == 0,
     }
     print(json.dumps(report, indent=2, ensure_ascii=False))

@@ -105,7 +105,7 @@ class MiyakoAppController:
         self.widget.reminders_updated.connect(self.scheduler.set_reminders)
         self.widget.test_reminder_requested.connect(self._on_reminder_fired)
         self.widget.snooze_reminders_requested.connect(self._on_snooze_toggled)
-        self.widget.character_selected.connect(self.pet.switch_character)
+        self.widget.character_selected.connect(self._on_character_selected_from_ui)
         self.widget.check_updates_requested.connect(lambda: self._check_updates(manual=True))
         self.widget.install_update_requested.connect(self._install_update)
         self.widget.hide_requested.connect(self._hide_widget_to_tray)
@@ -116,7 +116,7 @@ class MiyakoAppController:
         self.pet.open_summary_requested.connect(self.widget.open_summary_panel)
         self.pet.motivation_requested.connect(self._trigger_motivation)
         self.pet.snooze_toggled.connect(self._on_snooze_toggled)
-        self.pet.character_changed.connect(self.widget.sync_character_selection)
+        self.pet.character_changed.connect(self._on_character_changed_from_pet)
         self.pet.quit_requested.connect(self.quit)
         self.widget.summary_exported.connect(
             lambda _p: self.pet.say("Итоги сохранены в файл! 📊", duration=3.2, force=True)
@@ -200,6 +200,12 @@ class MiyakoAppController:
         self.act_pet.triggered.connect(self._toggle_pet_visibility)
         menu.addAction(self.act_pet)
 
+        self.act_newyear = QAction("🎅 Новогодний скин Мияко", menu)
+        self.act_newyear.setCheckable(True)
+        self.act_newyear.setChecked(self.settings.get("pet_character") == "miyako_newyear")
+        self.act_newyear.triggered.connect(self._toggle_newyear_skin)
+        menu.addAction(self.act_newyear)
+
         act_summon = QAction("Позвать Мияко на виджет", menu)
         act_summon.triggered.connect(self.pet.summon_to_widget)
         menu.addAction(act_summon)
@@ -265,6 +271,20 @@ class MiyakoAppController:
         self.widget.chk_pet_visible.setChecked(checked)
         self.pet.apply_settings(self.settings)
         storage.save_settings(self.settings)
+
+    def _toggle_newyear_skin(self, checked: bool) -> None:
+        cid = "miyako_newyear" if checked else "miyako"
+        self.pet.switch_character(cid)
+
+    def _on_character_selected_from_ui(self, char_id: str) -> None:
+        self.pet.switch_character(char_id)
+        if hasattr(self, "act_newyear"):
+            self.act_newyear.setChecked(char_id == "miyako_newyear")
+
+    def _on_character_changed_from_pet(self, char_id: str) -> None:
+        self.widget.sync_character_selection(char_id)
+        if hasattr(self, "act_newyear"):
+            self.act_newyear.setChecked(char_id == "miyako_newyear")
 
     def _on_tray_activated(self, reason) -> None:
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):

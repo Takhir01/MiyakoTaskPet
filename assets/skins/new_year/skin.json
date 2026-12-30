@@ -1,0 +1,10 @@
+{
+  "id": "miyako_newyear",
+  "name": "Мияко • Новый год",
+  "emoji": "🎅",
+  "hat_file": "hat_antlers.png",
+  "anchor_x": 0.5,
+  "anchor_y": 0.82,
+  "snow_particles": true,
+  "bubble_lift_ratio": 0.24
+}

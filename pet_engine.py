@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -39,7 +39,7 @@ SPRITES_VIDEO_DIR = ASSETS_DIR / "sprites_video"
 
 BASE_SPRITE_PX = 200
 BASELINE_RATIO = 300.0 / 320.0  # feet Y in 320x320 sprites
-TOP_PAD = 108
+TOP_PAD = 124
 SIDE_PAD = 46
 MIN_WIN_W = 316
 BOT_PAD = 8
@@ -134,6 +134,10 @@ class MiyakoPetWindow(QWidget):
         self._scaled_l: dict[str, list[QPixmap]] = {}
         self._anim_fps: dict[str, float] = {}
         self._head_top_ratios: dict[str, float] = {}
+        self._overlay_raw: QPixmap | None = None
+        self._overlay_flipped: QPixmap | None = None
+        self._overlay_anchors: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        self._overlay_anchor_xy: tuple[float, float] = (0.50, 0.82)
         self._sprite_mode = str(settings.get("pet_sprite_mode", "video"))
         self._char_info = characters.get_character(settings.get("pet_character", "miyako"))
         self._sprite_px = int(round(self._char_info["base_sprite_px"] * float(settings.get("pet_scale", 1.0))))
@@ -181,6 +185,7 @@ class MiyakoPetWindow(QWidget):
         self._bubble_timer = 0.0
         self._particles: list[Particle] = []
         self._particle_accum = 0.0
+        self._snow_accum = 0.0
         self._idle_thought_cd = random.uniform(28.0, 55.0)
         self._last_tick = time.monotonic()
         self._reminders_snoozed = False
@@ -256,6 +261,32 @@ class MiyakoPetWindow(QWidget):
                 self._raw_frames["idle"] = [QPixmap(str(fallback))]
                 self._anim_fps["idle"] = 8.0
                 self._head_top_ratios["idle"] = 0.15
+        self._load_skin_overlay()
+
+    def _load_skin_overlay(self) -> None:
+        self._overlay_raw = None
+        self._overlay_flipped = None
+        self._overlay_anchors = {}
+        ov_path = self._char_info.get("overlay_image")
+        anc_path = self._char_info.get("overlay_anchors")
+        if not ov_path or not anc_path:
+            return
+        ov_p = Path(ov_path)
+        anc_p = Path(anc_path)
+        if not ov_p.exists() or not anc_p.exists():
+            return
+        pm = QPixmap(str(ov_p))
+        if pm.isNull():
+            return
+        try:
+            self._overlay_anchors = json.loads(anc_p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            self._overlay_anchors = {}
+            return
+        self._overlay_raw = pm
+        self._overlay_flipped = pm.transformed(QTransform().scale(-1, 1), Qt.SmoothTransformation)
+        ax_xy = self._char_info.get("overlay_anchor_xy") or (0.50, 0.82)
+        self._overlay_anchor_xy = (float(ax_xy[0]), float(ax_xy[1]))
 
     def switch_character(self, char_id: str) -> None:
         info = characters.get_character(char_id)
@@ -271,7 +302,10 @@ class MiyakoPetWindow(QWidget):
 
         storage.save_settings(self.settings)
         self.character_changed.emit(info["id"])
-        self.say(f"Привет! Я {info['name']} {info['emoji']}", duration=2.6, force=True)
+        if info.get("festive_snow"):
+            self._spawn_particles("snow", 6)
+            self._spawn_particles("star", 5)
+        self.say(str(info.get("greeting") or f"Привет! Я {info['name']} {info['emoji']}"), duration=2.8, force=True)
         self.update()
 
     def switch_sprite_mode(self, mode: str) -> None:
@@ -404,6 +438,20 @@ class MiyakoPetWindow(QWidget):
     def _spawn_particles(self, kind: str, count: int = 3) -> None:
         fx, fy = self._foot_offset_inside_window()
         for _ in range(count):
+            if kind == "snow":
+                ox = random.uniform(-self._sprite_px * 0.55, self._sprite_px * 0.55)
+                self._particles.append(
+                    Particle(
+                        kind="snow",
+                        x=fx + ox,
+                        y=TOP_PAD + random.uniform(-16.0, 26.0),
+                        vx=random.uniform(-10.0, 10.0),
+                        vy=random.uniform(22.0, 40.0),
+                        life=random.uniform(2.8, 4.4),
+                        size=random.uniform(10.0, 14.0),
+                    )
+                )
+                continue
             ox = random.uniform(-self._sprite_px * 0.28, self._sprite_px * 0.28)
             oy = -self._sprite_px * random.uniform(0.55, 0.85)
             self._particles.append(
@@ -618,13 +666,23 @@ class MiyakoPetWindow(QWidget):
             self._particle_accum = 0.0
             self._spawn_particles("star", 2)
 
+        if self._char_info.get("festive_snow"):
+            self._snow_accum += dt
+            if self._snow_accum >= 1.1:
+                self._snow_accum = 0.0
+                self._spawn_particles("snow", 1)
+
         alive = []
         for pt in self._particles:
             pt.age += dt
             if pt.age < pt.life:
-                pt.x += pt.vx * dt
-                pt.y += pt.vy * dt
-                pt.vx *= 0.98
+                if pt.kind == "snow":
+                    pt.x += (pt.vx + math.sin(pt.age * 3.0) * 10.0) * dt
+                    pt.y += pt.vy * dt
+                else:
+                    pt.x += pt.vx * dt
+                    pt.y += pt.vy * dt
+                    pt.vx *= 0.98
                 alive.append(pt)
         self._particles = alive
 
@@ -773,13 +831,44 @@ class MiyakoPetWindow(QWidget):
                 p.rotate(self._drag_tilt)
                 p.translate(-pivot)
             p.drawPixmap(int(round(sx)), int(round(sy)), pm)
+            if self._overlay_raw is not None and self._overlay_flipped is not None:
+                pack_key = "video" if (self._sprite_mode == "video" and self._has_video_pack()) else "sheet"
+                pack_map = self._overlay_anchors.get(pack_key) or {}
+                anc_list = pack_map.get(self._state) or pack_map.get("idle")
+                if anc_list:
+                    anc = anc_list[self._frame_idx % len(anc_list)]
+                    cx_r = float(anc["cx"])
+                    cy_r = float(anc["cy"])
+                    ax_norm, ay_norm = self._overlay_anchor_xy
+                    tilt_deg = float(anc.get("tilt", 0.0))
+                    if self._facing >= 0:
+                        hat_pm = self._overlay_raw
+                    else:
+                        hat_pm = self._overlay_flipped
+                        cx_r = 1.0 - cx_r
+                        ax_norm = 1.0 - ax_norm
+                        tilt_deg = -tilt_deg
+                    draw_w = max(12.0, float(anc["scale"]) * pm.width())
+                    draw_h = draw_w * (hat_pm.height() / max(1.0, float(hat_pm.width())))
+                    anchor_x = sx + cx_r * pm.width()
+                    anchor_y = sy + cy_r * pm.height()
+                    p.save()
+                    p.translate(anchor_x, anchor_y)
+                    if abs(tilt_deg) > 0.2:
+                        p.rotate(tilt_deg)
+                    p.drawPixmap(
+                        QRectF(-draw_w * ax_norm, -draw_h * ay_norm, draw_w, draw_h),
+                        hat_pm,
+                        QRectF(0.0, 0.0, float(hat_pm.width()), float(hat_pm.height())),
+                    )
+                    p.restore()
             p.restore()
 
-        # Particles (hearts, golden stars, zZz)
+        # Particles (hearts, golden stars, zZz, snowflakes)
         for pt in self._particles:
             alpha = max(0.0, 1.0 - pt.age / pt.life)
             p.save()
-            f = QFont("Segoe UI Emoji" if pt.kind != "zzz" else "Segoe UI", int(pt.size))
+            f = QFont("Segoe UI Emoji" if pt.kind not in ("zzz", "snow") else "Segoe UI", int(pt.size))
             f.setBold(True)
             p.setFont(f)
             if pt.kind == "heart":
@@ -788,6 +877,9 @@ class MiyakoPetWindow(QWidget):
             elif pt.kind == "star":
                 col = QColor(245, 198, 86, int(alpha * 255))
                 ch = "★"
+            elif pt.kind == "snow":
+                col = QColor(232, 244, 255, int(alpha * 220))
+                ch = "❄"
             else:
                 col = QColor(215, 224, 245, int(alpha * 230))
                 ch = "z"
@@ -795,9 +887,10 @@ class MiyakoPetWindow(QWidget):
             p.drawText(QPointF(pt.x, pt.y), ch)
             p.restore()
 
-        # Anchor dark Russian speech bubble cleanly right above Miyako's ears
+        # Anchor dark Russian speech bubble cleanly right above Miyako's ears (or antlers!)
+        lift = float(self._char_info.get("bubble_lift_ratio", 0.0)) if self._overlay_raw is not None else 0.0
         ear_ratio = self._head_top_ratios.get(self._state, 0.28)
-        ear_y = TOP_PAD + max(4.0, self._sprite_px * ear_ratio)
+        ear_y = TOP_PAD + max(4.0, self._sprite_px * (ear_ratio - lift))
         cx = self.width() / 2.0
 
         if self._bubble_text:
@@ -905,6 +998,14 @@ class MiyakoPetWindow(QWidget):
         )
         act_pet = menu.addAction("🐾 Погладить Мияко")
         act_pet.triggered.connect(lambda: (self._set_state("pet_happy", 2.8), self._spawn_particles("heart", 5), self.say(random.choice(BUBBLES_PET))))
+
+        if any(ch["id"] == "miyako_newyear" for ch in characters.list_characters()):
+            act_ny = menu.addAction("🎅 Новогодний скин (шапка и рога)")
+            act_ny.setCheckable(True)
+            act_ny.setChecked(self._char_info["id"] == "miyako_newyear")
+            act_ny.triggered.connect(
+                lambda checked: self.switch_character("miyako_newyear" if checked else "miyako")
+            )
 
         act_motiv = menu.addAction("✨ Сказать мотивацию")
         act_motiv.triggered.connect(self.motivation_requested.emit)

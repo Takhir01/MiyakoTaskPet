@@ -719,10 +719,13 @@ class TaskWidgetWindow(QWidget):
         self.peeking_badge = QLabel(self)
         self.peeking_badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.peeking_badge.setScaledContents(True)
-        if BADGE_PATH.exists():
-            pm = QPixmap(str(BADGE_PATH))
+        init_char = characters.get_character(self.settings.get("pet_character", "miyako"))
+        init_badge = init_char["badge"] if init_char["badge"].exists() else BADGE_PATH
+        if init_badge.exists():
+            pm = QPixmap(str(init_badge))
             self.peeking_badge.setPixmap(pm)
-            self.peeking_badge.setFixedSize(76, 76)
+            bsz = 82 if init_char["id"] == "miyako_newyear" else 76
+            self.peeking_badge.setFixedSize(bsz, bsz)
         else:
             self.peeking_badge.hide()
 
@@ -846,22 +849,35 @@ class TaskWidgetWindow(QWidget):
         btn_row.addWidget(btn_clear_done)
         lay.addLayout(btn_row)
 
-        # Character selector row
+        # Character / skin selector row + 1-click New Year toggle
         char_row = QHBoxLayout()
         char_row.setSpacing(6)
-        c_lbl = QLabel("Персонаж:")
+        c_lbl = QLabel("Скин:")
         c_lbl.setObjectName("mutedLabel")
         char_row.addWidget(c_lbl)
         self.combo_char = QComboBox()
         cur_cid = self.settings.get("pet_character", "miyako")
         sel_idx = 0
-        for i, ch in enumerate(characters.list_characters()):
+        all_chars = characters.list_characters()
+        for i, ch in enumerate(all_chars):
             self.combo_char.addItem(f"{ch['emoji']} {ch['name']}", ch["id"])
             if ch["id"] == cur_cid:
                 sel_idx = i
         self.combo_char.setCurrentIndex(sel_idx)
         self.combo_char.currentIndexChanged.connect(self._on_character_combo_changed)
         char_row.addWidget(self.combo_char, 1)
+
+        self.btn_newyear_skin = QPushButton("🎅 Новый год")
+        self.btn_newyear_skin.setObjectName("pillBtn")
+        self.btn_newyear_skin.setCheckable(True)
+        self.btn_newyear_skin.setChecked(cur_cid == "miyako_newyear")
+        self.btn_newyear_skin.setCursor(Qt.PointingHandCursor)
+        self.btn_newyear_skin.setToolTip("Надеть или снять красную шапку и оленьи рожки")
+        self.btn_newyear_skin.setVisible(any(ch["id"] == "miyako_newyear" for ch in all_chars))
+        self.btn_newyear_skin.clicked.connect(
+            lambda checked: self._apply_character_id("miyako_newyear" if checked else "miyako")
+        )
+        char_row.addWidget(self.btn_newyear_skin)
         lay.addLayout(char_row)
 
         # Version & auto-update row
@@ -882,15 +898,17 @@ class TaskWidgetWindow(QWidget):
 
         return drawer
 
+    def _apply_character_id(self, char_id: str) -> None:
+        self.settings["pet_character"] = char_id
+        storage.save_settings(self.settings)
+        self.sync_character_selection(char_id)
+        self.character_selected.emit(char_id)
+
     def _on_character_combo_changed(self, idx: int) -> None:
         cid = self.combo_char.itemData(idx)
         if not cid:
             return
-        self.settings["pet_character"] = str(cid)
-        storage.save_settings(self.settings)
-        ch = characters.get_character(str(cid))
-        self.update_peeking_badge(ch["badge"])
-        self.character_selected.emit(str(cid))
+        self._apply_character_id(str(cid))
 
     def sync_character_selection(self, char_id: str) -> None:
         self.combo_char.blockSignals(True)
@@ -899,15 +917,20 @@ class TaskWidgetWindow(QWidget):
                 self.combo_char.setCurrentIndex(i)
                 break
         self.combo_char.blockSignals(False)
+        if hasattr(self, "btn_newyear_skin"):
+            self.btn_newyear_skin.blockSignals(True)
+            self.btn_newyear_skin.setChecked(char_id == "miyako_newyear")
+            self.btn_newyear_skin.blockSignals(False)
         ch = characters.get_character(char_id)
-        self.update_peeking_badge(ch["badge"])
+        bsz = 82 if char_id == "miyako_newyear" else 76
+        self.update_peeking_badge(ch["badge"], size=bsz)
 
-    def update_peeking_badge(self, badge_path: Path) -> None:
+    def update_peeking_badge(self, badge_path: Path, size: int = 76) -> None:
         if badge_path.exists():
             pm = QPixmap(str(badge_path))
             if not pm.isNull():
                 self.peeking_badge.setPixmap(pm)
-                self.peeking_badge.setFixedSize(76, 76)
+                self.peeking_badge.setFixedSize(size, size)
                 self.peeking_badge.show()
                 self._position_peeking_badge()
 
